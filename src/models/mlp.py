@@ -5,6 +5,7 @@ the ranked target. Early stopping on the validation year's Rank IC; 5 seeds
 averaged. Saves results/preds/mlp_fold{k}.parquet with the seed-average score
 and score_std, the std across seeds of each stock's within-week rank (Step 7).
 """
+import argparse
 import copy
 
 import numpy as np
@@ -108,7 +109,9 @@ def fit_predict(train: pd.DataFrame, val: pd.DataFrame, test: pd.DataFrame, cfg:
 def main() -> None:
     """Train the MLP on every fold and save predictions."""
     setup_logging()
-    run_folds("mlp", fit_predict)
+    parser = argparse.ArgumentParser(description="Train mlp on every fold.")
+    parser.add_argument("--horizon", type=int, default=1, help="target horizon in weeks (1 or a target.extra_horizons value)")
+    run_folds("mlp", fit_predict, parser.parse_args().horizon)
 
 
 if __name__ == "__main__":

@@ -48,3 +48,24 @@ def test_exposure_cash_and_costs(synthetic: dict, cfg: dict) -> None:
     n = hold.groupby("week_end").size()
     uni = mt.loc[mt["traded_on_week_end"] & ~mt["limit_up_on_week_end"]].groupby("week_end").size()
     assert (n == np.ceil(cfg["portfolio"]["top_pct"] * uni.reindex(n.index))).all()
+
+
+def test_lower_turnover_rules(synthetic: dict, cfg: dict) -> None:
+    """Holding longer, a keep band and smoothing each cut turnover; holdings change only on rebalance weeks."""
+    from src.backtest import run_backtest_rules, smooth_scores
+    mt = synthetic["model_table"]
+    scores = mt[["week_end", "symbol"]].assign(score=mt["ret_1w"].to_numpy())
+    base, _ = run_backtest_rules(scores, mt, cfg)
+    for kwargs in [{"hold_weeks": 4}, {"keep_pct": 0.3}, {"smooth_weeks": 4}]:
+        alt, _ = run_backtest_rules(scores, mt, cfg, **kwargs)
+        assert alt["turnover"].mean() < base["turnover"].mean()
+    held4, hold = run_backtest_rules(scores, mt, cfg, hold_weeks=4)
+    sets = hold.groupby("week_end")["symbol"].apply(frozenset).reindex(held4["week_end"])
+    for i in range(1, len(sets)):
+        if i % 4 and sets.iloc[i] is not None and sets.iloc[i - 1] is not None:
+            assert sets.iloc[i] <= sets.iloc[i - 1]  # only exits (delisting), no new buys
+    sm = smooth_scores(scores, 4)
+    one = sm.loc[sm["symbol"] == sm["symbol"].iloc[0]].reset_index(drop=True)
+    raw = smooth_scores(scores, 1)
+    raw1 = raw.loc[raw["symbol"] == one["symbol"].iloc[0]].reset_index(drop=True)
+    assert one.loc[10, "score"] == pytest.approx(raw1.loc[7:10, "score"].mean())  # past 4 weeks only

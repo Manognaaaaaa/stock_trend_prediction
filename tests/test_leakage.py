@@ -168,3 +168,25 @@ def test_random_labels_give_zero_rank_ic(data: dict, source: str) -> None:
     ic = weekly_rank_ic(test, "pred", "shuffled")
     bound = max(0.01, 3 * ic.std() / np.sqrt(len(ic)))
     assert abs(ic.mean()) <= bound, f"mean IC {ic.mean():.4f} > {bound:.4f}"
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_long_horizon_folds_respect_embargo(data: dict, source: str, request: pytest.FixtureRequest) -> None:
+    """4-week targets in a block end at least embargo_days trading days before the next block starts."""
+    import json
+
+    from src.utils import get_path
+    mt, cal = data["model_table"], data["calendar"]
+    embargo = data["cfg"]["splits"]["embargo_days"]
+    if source == "real":
+        folds = json.loads((get_path("processed") / "folds_h4.json").read_text())
+    else:
+        folds = data["folds_extra"][4]
+    assert folds
+    for fold in folds:
+        train, val, test = get_fold_rows(mt, fold)
+        for block, nxt in [(train, val), (val, test)]:
+            end = block["target_end_date_h4"].max()
+            start = nxt["week_end"].min()
+            assert end < start
+            assert cal.searchsorted(start, "right") - cal.searchsorted(end, "right") >= embargo
