@@ -3,6 +3,8 @@
 scikit-learn Ridge on the ranked target; alpha picked on a log grid by the
 validation year's mean weekly Rank IC. Saves results/preds/ridge_fold{k}.parquet.
 """
+import argparse
+
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import Ridge
@@ -33,7 +35,9 @@ def fit_predict(train: pd.DataFrame, val: pd.DataFrame, test: pd.DataFrame, cfg:
 def main() -> None:
     """Train Ridge on every fold and save predictions."""
     setup_logging()
-    run_folds("ridge", fit_predict)
+    parser = argparse.ArgumentParser(description="Train ridge on every fold.")
+    parser.add_argument("--horizon", type=int, default=1, help="target horizon in weeks (1 or a target.extra_horizons value)")
+    run_folds("ridge", fit_predict, parser.parse_args().horizon)
 
 
 if __name__ == "__main__":

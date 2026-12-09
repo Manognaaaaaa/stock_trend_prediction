@@ -10,9 +10,9 @@ from src.clean import week_end_list
 from src.features import main as build_all
 
 
-def usable_weeks(model_table: pd.DataFrame) -> pd.DatetimeIndex:
-    """Weeks with at least one eligible row with a non-NaN target_rank."""
-    weeks = model_table.loc[model_table["target_rank"].notna(), "week_end"].unique()
+def usable_weeks(model_table: pd.DataFrame, target: str = "target_rank") -> pd.DatetimeIndex:
+    """Weeks with at least one eligible row with a non-NaN target."""
+    weeks = model_table.loc[model_table[target].notna(), "week_end"].unique()
     return pd.DatetimeIndex(sorted(weeks))
 
 
@@ -57,11 +57,16 @@ def count_rows(model_table: pd.DataFrame, block: pd.DatetimeIndex) -> int:
     return int(model_table["week_end"].between(block[0], block[-1]).sum())
 
 
-def make_folds(model_table: pd.DataFrame, calendar: pd.DatetimeIndex, cfg: dict) -> list[dict]:
-    """Return the expanding-window folds with embargoed train and validation blocks."""
-    weeks = usable_weeks(model_table)
+def make_folds(model_table: pd.DataFrame, calendar: pd.DatetimeIndex, cfg: dict, horizon: int = 1) -> list[dict]:
+    """Return the expanding-window folds with embargoed train and validation blocks.
+
+    With a longer target horizon the embargo is measured from each week's own target end
+    (horizon weeks ahead), so more weeks are dropped before the next block.
+    """
+    suffix = "" if horizon == 1 else f"_h{horizon}"
+    weeks = usable_weeks(model_table, f"target_rank{suffix}")
     all_weeks = week_end_list(calendar)
-    next_week = pd.Series(all_weeks[1:], index=all_weeks[:-1])
+    next_week = pd.Series(all_weeks[horizon:], index=all_weeks[:-horizon])
     first = first_test_year(weeks, cfg)
     if first is None:
         return []

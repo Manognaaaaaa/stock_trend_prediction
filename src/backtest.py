@@ -31,41 +31,83 @@ def tradable_universe(model_table: pd.DataFrame, cfg: dict) -> pd.DataFrame:
     return out.drop(columns="fwd_ret")
 
 
-def select_top(scored: pd.DataFrame, top_pct: float) -> pd.DataFrame:
-    """Keep the top top_pct of rows by score inside each week (at least one stock)."""
-    s = scored.loc[scored["score"].notna()].copy()
-    s["n"] = s.groupby("week_end")["score"].transform("size")
-    s["rank"] = s.groupby("week_end")["score"].rank(method="first", ascending=False)
-    keep = s["rank"] <= np.ceil(top_pct * s["n"]).clip(lower=1)
-    return s.loc[keep, [*KEYS, "ret", "ret_missing"]]
-
-
-def turnover_by_week(holdings: pd.DataFrame) -> pd.Series:
-    """Sum of absolute weight changes against the previous week's weights (first week = full buy)."""
-    w = holdings.pivot_table(index="week_end", columns="symbol", values="weight", fill_value=0.0).sort_index()
-    return w.diff().abs().sum(axis=1).fillna(w.iloc[0].abs().sum() if len(w) else 0.0)
-
-
 def run_backtest(scores: pd.DataFrame, model_table: pd.DataFrame, cfg: dict,
                  exposure: pd.Series | None = None, cost_bps: float | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Backtest weekly scores; return (weekly results, holdings)."""
+    """Backtest the original rule: rebalance weekly into the top top_pct; return (weekly results, holdings)."""
+    return run_backtest_rules(scores, model_table, cfg, exposure=exposure, cost_bps=cost_bps)
+
+
+def smooth_scores(scores: pd.DataFrame, weeks: int) -> pd.DataFrame:
+    """Each stock's score as the mean of its within-week percentile rank over its last `weeks` scored weeks."""
+    out = scores[[*KEYS, "score"]].sort_values(["symbol", "week_end"]).copy()
+    out["score"] = out.groupby("week_end")["score"].rank(pct=True)
+    if weeks > 1:
+        out["score"] = out.groupby("symbol")["score"].transform(lambda s: s.rolling(weeks, min_periods=1).mean())
+    return out
+
+
+def rule_universe(scores: pd.DataFrame, model_table: pd.DataFrame, cfg: dict, smooth_weeks: int) -> pd.DataFrame:
+    """Every eligible row with its (smoothed) score, buyable flag and next-week simple return."""
+    min_days = cfg["universe"]["min_days_traded_per_week"]
+    mt = model_table[[*KEYS, "fwd_ret", "traded_on_week_end", "limit_up_on_week_end", "days_traded"]]
+    out = mt.merge(smooth_scores(scores, smooth_weeks), on=KEYS, how="inner")
+    out["buyable"] = out["traded_on_week_end"] & ~out["limit_up_on_week_end"] & (out["days_traded"] >= min_days)
+    out["ret_missing"] = out["fwd_ret"].isna()
+    out["ret"] = np.expm1(out["fwd_ret"]).fillna(0.0)
+    return out
+
+
+def choose_holdings(week: pd.DataFrame, held: set[str], top_pct: float, keep_pct: float | None) -> set[str]:
+    """Rebalance: keep held stocks still ranked inside keep_pct, then fill with the best buyable stocks."""
+    buyable = week.loc[week["buyable"]].sort_values("score", ascending=False)
+    if buyable.empty:  # nothing can be bought (e.g. a holiday week end): keep what is still listed
+        return held & set(week["symbol"])
+    n = max(1, math.ceil(top_pct * len(buyable)))
+    keep = set()
+    if keep_pct is not None and held:
+        cut = math.ceil(keep_pct * len(week))
+        ranked = week.sort_values("score", ascending=False).head(cut)
+        keep = set(ranked.loc[ranked["symbol"].isin(held), "symbol"][:n])
+    new = [s for s in buyable["symbol"] if s not in keep][: n - len(keep)]
+    return keep | set(new)
+
+
+def run_backtest_rules(scores: pd.DataFrame, model_table: pd.DataFrame, cfg: dict, hold_weeks: int = 1,
+                       keep_pct: float | None = None, smooth_weeks: int = 1, exposure: pd.Series | None = None,
+                       cost_bps: float | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Backtest with lower-turnover rules: rebalance every hold_weeks, a keep band, smoothed scores.
+
+    Between rebalances the holdings are kept (a stock that leaves the eligible universe is sold).
+    At a rebalance, held stocks still ranked inside the top keep_pct are kept and the rest of the
+    top_pct slots go to the best buyable stocks. With the defaults this equals run_backtest.
+    """
     port = cfg["portfolio"]
     cost_bps = port["cost_bps_base"] if cost_bps is None else cost_bps
-    scored = tradable_universe(model_table, cfg).merge(scores[[*KEYS, "score"]], on=KEYS)
-    holdings = select_top(scored, port["top_pct"])
+    uni = rule_universe(scores, model_table, cfg, smooth_weeks)
     weeks = pd.DatetimeIndex(sorted(scores["week_end"].unique()), name="week_end")
     exp = pd.Series(1.0, index=weeks) if exposure is None else exposure.reindex(weeks).fillna(1.0)
-    holdings["weight"] = holdings["week_end"].map(exp) / holdings.groupby("week_end")["symbol"].transform("size")
-    holdings["contrib"] = holdings["weight"] * holdings["ret"]
-    weekly = pd.DataFrame(index=weeks)
-    weekly["exposure"] = exp
-    weekly["gross"] = holdings.groupby("week_end")["contrib"].sum().reindex(weeks).fillna(0.0)
-    weekly["turnover"] = turnover_by_week(holdings).reindex(weeks).fillna(0.0)
+    by_week = dict(tuple(uni.groupby("week_end")))
+    held, prev_w, rows, holds = set(), {}, [], []
+    for i, week_end in enumerate(weeks):
+        week = by_week.get(week_end, uni.iloc[0:0])
+        present = set(week["symbol"])
+        if i % hold_weeks == 0:
+            held = choose_holdings(week, held, port["top_pct"], keep_pct)
+        else:
+            held = held & present
+        w = {s: exp[week_end] / len(held) for s in held} if held else {}
+        turnover = sum(abs(w.get(s, 0.0) - prev_w.get(s, 0.0)) for s in set(w) | set(prev_w))
+        h = week.loc[week["symbol"].isin(held), [*KEYS, "ret", "ret_missing"]].assign(weight=lambda x: x["symbol"].map(w))
+        holds.append(h)
+        gross = float((h["ret"] * exp[week_end] / max(len(held), 1)).sum())
+        rows.append({"week_end": week_end, "exposure": exp[week_end], "gross": gross, "turnover": turnover,
+                     "n_holdings": len(held), "missing_ret_share": float(h["ret_missing"].mean()) if len(h) else 0.0})
+        prev_w = w
+    weekly = pd.DataFrame(rows)
     weekly["cost"] = cost_bps / 1e4 * weekly["turnover"]
     weekly["net"] = weekly["gross"] - weekly["cost"]
-    weekly["n_holdings"] = holdings.groupby("week_end").size().reindex(weeks).fillna(0).astype(int)
-    weekly["missing_ret_share"] = holdings.groupby("week_end")["ret_missing"].mean().reindex(weeks).fillna(0.0)
-    return weekly.reset_index(), holdings.reset_index(drop=True)
+    cols = ["week_end", "exposure", "gross", "turnover", "cost", "net", "n_holdings", "missing_ret_share"]
+    return weekly[cols], pd.concat(holds, ignore_index=True)
 
 
 def equal_weight_universe(model_table: pd.DataFrame, cfg: dict, weeks: pd.DatetimeIndex | None = None) -> pd.Series:
