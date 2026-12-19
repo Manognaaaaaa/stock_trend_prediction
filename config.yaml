@@ -62,6 +62,7 @@ market_features:
 target:
   horizon: "next_week"          # D8: week_end close to next week_end close
   type: "sector_relative"       # stock return minus mean return of its sector
+  extra_horizons: [4]           # also build a 4-week target (columns *_h4, folds_h4.json) to match longer holding
 
 splits:
   scheme: "expanding"           # train up to T-2, validate on T-1, test on T
@@ -74,6 +75,15 @@ portfolio:
   cost_bps_base: 25             # one-way cost: commission plus spread
   cost_bps_grid: [10, 25, 50]   # cost sensitivity
   weeks_per_year: 52            # annualisation of weekly returns
+
+rules:
+  # Lower-turnover trading rules (src/rules.py); each test year's rule is picked on earlier years only
+  hold_weeks: [1, 2, 4]         # rebalance every n weeks
+  keep_pct: [null, 0.2, 0.3]    # keep a held stock while it ranks inside this top share (null = no band)
+  smooth_weeks: [1, 4]          # average each stock's rank over its last n weeks
+  min_past_weeks: 52            # earlier weeks needed before the rule can be chosen
+  methods: ["ridge", "lgbm", "mlp", "simple_avg", "selector", "selector_no_oil",
+            "ridge_h4", "lgbm_h4", "mlp_h4", "simple_avg_h4"]
 
 models:
   seeds: [0, 1, 2, 3, 4]        # seeds averaged for MLP and MASTER

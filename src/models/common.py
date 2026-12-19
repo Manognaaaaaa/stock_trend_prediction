@@ -26,12 +26,25 @@ TARGET = "target_rank"
 BASE_MODELS = ["ridge", "lgbm", "mlp"]
 
 
-def load_inputs() -> tuple[pd.DataFrame, list[dict], dict]:
-    """Read the model table, the folds and the config."""
+def load_inputs(horizon: int = 1) -> tuple[pd.DataFrame, list[dict], dict]:
+    """Read the model table, the folds for a target horizon and the config.
+
+    For a longer horizon the model table's target_rank is replaced by that horizon's target,
+    so every model trains, tunes and is scored on it without other changes.
+    """
     processed = get_path("processed")
     model_table = pd.read_parquet(processed / "model_table.parquet")
-    folds = json.loads((processed / "folds.json").read_text())
+    name = "folds.json" if horizon == 1 else f"folds_h{horizon}.json"
+    folds = json.loads((processed / name).read_text())
+    if horizon != 1:
+        model_table = model_table.assign(**{c: model_table[f"{c}_h{horizon}"] for c in
+                                            ["fwd_ret", "target", "target_rank", "target_end_date", "target_days"]})
     return model_table, folds, load_config()
+
+
+def model_name(model: str, horizon: int) -> str:
+    """Prediction-file name of a model trained on a given target horizon."""
+    return model if horizon == 1 else f"{model}_h{horizon}"
 
 
 def with_target(df: pd.DataFrame) -> pd.DataFrame:
@@ -57,9 +70,11 @@ def preds_path(model: str, fold: int) -> Path:
     return get_path("preds") / f"{model}_fold{fold}.parquet"
 
 
-def run_folds(model: str, fit_predict: Callable[[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict, int], tuple[pd.DataFrame, dict]]) -> None:
+def run_folds(model: str, fit_predict: Callable[[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict, int], tuple[pd.DataFrame, dict]],
+              horizon: int = 1) -> None:
     """Train one model on every fold, save its test predictions and the chosen settings."""
-    model_table, folds, cfg = load_inputs()
+    model_table, folds, cfg = load_inputs(horizon)
+    model = model_name(model, horizon)
     get_path("preds").mkdir(parents=True, exist_ok=True)
     chosen = []
     for fold in folds:

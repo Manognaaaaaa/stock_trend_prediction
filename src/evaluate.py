@@ -26,7 +26,7 @@ from sklearn.metrics import brier_score_loss, f1_score, ndcg_score, precision_sc
 from src.backtest import equal_weight_universe, run_backtest, tasi_weekly  # noqa: E402
 from src.models.common import BASE_MODELS, KEYS, TARGET, load_preds, weekly_rank_ic  # noqa: E402
 from src.regimes import fit_regimes  # noqa: E402
-from src.selector import VERSIONS  # noqa: E402
+from src.selector import VERSIONS, rank01, stack_scores  # noqa: E402
 from src.utils import get_path, load_config, setup_logging, write_table  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,14 @@ def method_scores() -> dict[str, pd.DataFrame]:
     for v in VERSIONS:
         if v in blended.columns and blended[v].notna().any():
             out[v] = blended[[*KEYS, v]].rename(columns={v: "score"})
+    # Models trained on the 4-week target (target.extra_horizons) and their simple average
+    h4 = [f"{m}_h4" for m in BASE_MODELS if list(preds.glob(f"{m}_h4_fold*.parquet"))]
+    for m in h4:
+        out[m] = load_preds(m)[[*KEYS, "score"]]
+    if len(h4) == len(BASE_MODELS):
+        stacked = stack_scores(h4)
+        ranks = rank01(stacked, h4)
+        out["simple_avg_h4"] = ranks[KEYS].assign(score=ranks[h4].fillna(0.5).mean(axis=1))
     return out
 
 

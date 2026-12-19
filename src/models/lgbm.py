@@ -5,6 +5,7 @@ Optuna tunes num_leaves, learning_rate, min_child_samples, feature_fraction and
 lambda_l2 to maximise the validation mean weekly Rank IC.
 Saves results/preds/lgbm_fold{k}.parquet.
 """
+import argparse
 import logging
 
 import optuna
@@ -69,7 +70,9 @@ def fit_predict(train: pd.DataFrame, val: pd.DataFrame, test: pd.DataFrame, cfg:
 def main() -> None:
     """Train LightGBM on every fold and save predictions."""
     setup_logging()
-    run_folds("lgbm", fit_predict)
+    parser = argparse.ArgumentParser(description="Train lgbm on every fold.")
+    parser.add_argument("--horizon", type=int, default=1, help="target horizon in weeks (1 or a target.extra_horizons value)")
+    run_folds("lgbm", fit_predict, parser.parse_args().horizon)
 
 
 if __name__ == "__main__":

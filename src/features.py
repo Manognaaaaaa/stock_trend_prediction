@@ -169,10 +169,12 @@ def build_step2(daily: pd.DataFrame, market_daily: pd.DataFrame, panel: pd.DataF
                                          "limit_up_on_week_end", "days_traded", "date_suspect"]]
     table = ranked.drop(columns="last_date").merge(info, on=WEEKLY_KEYS).merge(tgt, on=WEEKLY_KEYS)
     table["year"] = table["week_end"].dt.year
-    table = table[MODEL_COLUMNS].sort_values(WEEKLY_KEYS).reset_index(drop=True)
+    extra = [c for c in tgt.columns if "_h" in c]
+    table = table[[*MODEL_COLUMNS, *extra]].sort_values(WEEKLY_KEYS).reset_index(drop=True)
     folds = make_folds(table, calendar, cfg)
+    folds_extra = {h: make_folds(table, calendar, cfg, horizon=h) for h in cfg["target"].get("extra_horizons", [])}
     return {"daily_feats": daily_feats, "raw": raw, "ranked": ranked, "market_weekly": market_weekly,
-            "mapping": mapping, "model_table": table, "folds": folds}
+            "mapping": mapping, "model_table": table, "folds": folds, "folds_extra": folds_extra}
 
 
 def calendar_from_market(market_daily: pd.DataFrame) -> pd.DatetimeIndex:
@@ -208,6 +210,8 @@ def main() -> None:
     res["market_weekly"].to_parquet(processed / "market_weekly.parquet", index=False)
     res["model_table"].to_parquet(processed / "model_table.parquet", index=False)
     (processed / "folds.json").write_text(json.dumps(res["folds"], indent=2))
+    for h, folds in res["folds_extra"].items():
+        (processed / f"folds_h{h}.json").write_text(json.dumps(folds, indent=2))
     write_table(res["mapping"], "sector_mapping")
     write_table(mapping_summary(res["mapping"]), "sector_mapping_summary")
     logger.info("wrote features_daily_raw %d, features_weekly_raw %d, market_weekly %d, model_table %d rows, %d folds",
